@@ -59,6 +59,7 @@ uv run python examples/approval.py
 | 历史检索 | `search.py` | 单工具四模式（`search`、`read`、`context`、`browse`），零额外模型调用 |
 | 技能加载 | `skills.py` | `SKILL.md` 技能目录，按需展示并在加载时做注入扫描 |
 | 上下文压缩 | `compression.py` | 四阶段增量摘要与逐会话 `CompressionState` |
+| 工具输出省略与召回 | `elision.py` | 零模型调用确定性省略（JSON/CSV/日志/长文本与宿主自定义规则）、按租户/用户/会话隔离的 SQLite 按需召回（`recall_tool_output`）与过度省略校准 |
 | 后台记忆复盘 | `review.py` | 对话结束后派分身核对哪些新事实值得写入记忆 |
 | 子任务委派 | `delegate.py` | 将聚焦子任务委派给专职子智能体并只取回其回答（单层委派） |
 | 技能维护建议 | `curator.py` | 标记久未使用的技能、建议归档与合并（只给方案，你来决定） |
@@ -133,6 +134,7 @@ print(result.text)
 | [examples/approval.py](examples/approval.py) | 读取工单、生成修改草稿、在宿主中批准或拒绝 |
 | [examples/web_approval.py](examples/web_approval.py) | 标准库 ASGI + SQLite + SSE 审批闭环（含 `403`/`409`/`200` 校验） |
 | [examples/zero_call_memory.py](examples/zero_call_memory.py) | 零模型调用写入筛选、序数分层、纯归档投影与真超限有界合并 |
+| [examples/recallable_elision_demo.py](examples/recallable_elision_demo.py) | 大体积工具输出确定性省略、租户/会话隔离的 SQLite 精准召回与过度省略校准 |
 | [examples/read_document.py](examples/read_document.py) | 读取 PDF / Word / Excel 为 Markdown |
 | [examples/knowledge.py](examples/knowledge.py) | 检索中英文虚构手册并打印评测报告（加 `--vectors` 启用本地向量） |
 | [examples/verify_citations.py](examples/verify_citations.py) | 在人工审核前用 [claimcite](https://github.com/wasabihu/claimcite) 核对草稿里的 DOI 与 PMID（需联网：`uv run --with claimcite python examples/verify_citations.py`） |

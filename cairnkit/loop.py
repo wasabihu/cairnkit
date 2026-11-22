@@ -23,6 +23,7 @@ from typing import Any, Literal
 from cairnkit.agents import AgentSpec
 from cairnkit.compression import CompressionResult, CompressionState, ContextCompressor
 from cairnkit.delegate import turn_delegation_scope
+from cairnkit.elision import ToolOutputElider
 from cairnkit.guardrails import GuardrailController
 from cairnkit.llm.base import ChatModel
 from cairnkit.llm.errors import classify_error
@@ -51,6 +52,7 @@ class ToolRecord:
     result: str
     failed: bool
     access: Access = "read"
+    recall_id: str | None = None
 
 
 @dataclass
@@ -87,10 +89,12 @@ class Agent:
         tools: ToolRegistry | None = None,
         skills: SkillLibrary | None = None,
         compressor: ContextCompressor | None = None,
+        output_elider: ToolOutputElider | None = None,
     ):
         self.spec = spec
         self.model = model
         self.compressor = compressor
+        self.output_elider = output_elider
         self._skills = skills or SkillLibrary()
         self._registry = ToolRegistry()
         host = tools or ToolRegistry()
@@ -106,6 +110,14 @@ class Agent:
             raise ValueError(f"agent {spec.name!r} needs skills that are not loaded: {missing}")
         if spec.skills:
             self._skills.register_tools(self._registry, spec.skills)
+        if output_elider is not None and self._registry.get(output_elider.recall_tool_name) is None:
+            host_recall = host.get(output_elider.recall_tool_name)
+            if host_recall is not None and getattr(
+                host_recall.handler, "_cairnkit_recall_tool", False
+            ):
+                self._registry.register(host_recall)
+            else:
+                self._registry.register(output_elider.make_recall_tool())
 
     def system_prompt(
         self, *, context: list[str] | None = None, volatile: list[str] | None = None
@@ -326,28 +338,46 @@ class Agent:
             ),
         )
         outcome = await self._registry.dispatch(spec, arguments, ctx)
+        elision = None
+        content = outcome.result
+        if (
+            self.output_elider is not None
+            and not getattr(spec.handler, "_cairnkit_recall_tool", False)
+            and not self.output_elider.is_recall_tool(call.name)
+        ):
+            elision = self.output_elider.elide(
+                call.name,
+                outcome.result,
+                ctx,
+                arguments=arguments,
+                failed=outcome.failed,
+            )
+            content = elision.text
+        recall_id = elision.recall_id if elision is not None and elision.elided else None
         result.tool_records.append(
-            ToolRecord(call.name, arguments, outcome.result, outcome.failed, spec.access)
+            ToolRecord(call.name, arguments, outcome.result, outcome.failed, spec.access, recall_id)
         )
-        await _emit(
-            on_event,
-            RunEvent(
-                "tool_result",
-                {
-                    "id": call.id,
-                    "tool": call.name,
-                    "failed": outcome.failed,
-                    "access": spec.access,
-                },
-            ),
-        )
+        event_data: dict[str, Any] = {
+            "id": call.id,
+            "tool": call.name,
+            "failed": outcome.failed,
+            "access": spec.access,
+        }
+        if elision is not None and elision.elided:
+            event_data.update(
+                elided=True,
+                recall_id=elision.recall_id,
+                raw_chars=elision.raw_chars,
+                elided_chars=elision.elided_chars,
+            )
+        await _emit(on_event, RunEvent("tool_result", event_data))
         after = guard.after_call(call.name, arguments, outcome.result, outcome.failed)
         if after.action == "halt":
             await _emit(on_event, RunEvent("guardrail", {"tool": call.name, "code": after.code}))
-            return outcome.result + f"\n[{after.message}]", True
+            return content + f"\n[{after.message}]", True
         if after.action == "warn":
-            return outcome.result + f"\n[{after.message}]", False
-        return outcome.result, False
+            return content + f"\n[{after.message}]", False
+        return content, False
 
 
 async def _emit(handler: EventHandler | None, event: RunEvent) -> None:

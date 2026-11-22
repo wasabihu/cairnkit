@@ -30,6 +30,19 @@ async def test_zero_call_memory_example_offline():
     assert "Using 2 memory items" in summary["agent_reply"]
 
 
+async def test_recallable_elision_demo_offline():
+    mod = _load_example("recallable_elision_demo")
+    summary = await mod.run_demo()
+    assert summary["raw_chars"] > 50_000
+    assert summary["elided_chars"] < 1_800
+    assert summary["ledger_recall_count"] == 1
+    assert summary["cross_tenant_blocked"] is True
+    assert summary["saved_chars"] > 45_000
+    assert summary["saved_tokens"] > 10_000
+    assert summary["flagged_eliders"] == ["log"]
+    assert "25540" in summary["reply"]
+
+
 async def test_web_approval_example_offline_and_stale_lock():
     mod = _load_example("web_approval")
     summary = await mod.run_demo()
