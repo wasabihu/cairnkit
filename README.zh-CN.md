@@ -55,7 +55,7 @@ uv run python examples/approval.py
 | 工具系统 | `tools.py` | 参数 Schema、执行器、访问级别与角色限制；由宿主注入身份，不信任模型传参 |
 | 循环护栏 | `guardrails.py` | 检测重复失败调用与完全重复结果，及时告警或中止 |
 | 系统提示词 | `prompt.py` | `stable / context / volatile` 三层结构，按会话组装一次以命中缓存 |
-| 记忆系统 | `memory.py`, `memory_ops.py`, `memory_layers.py`, `memory_archive.py`, `memory_consolidation.py` | 有界快照、写入注入扫描、序数分层、纯归档投影与有界超限整理（[设计文档](docs/memory-design.md)） |
+| 记忆系统 | `memory.py`, `memory_ops.py`, `memory_layers.py`, `memory_archive.py`, `memory_consolidation.py`, `memory_governance.py` | 有界快照、写入注入扫描、来源分级与防复活提交护栏、序数分层、纯归档投影与有界超限整理（[设计文档](docs/memory-design.md)） |
 | 历史检索 | `search.py` | 单工具四模式（`search`、`read`、`context`、`browse`），零额外模型调用 |
 | 技能加载 | `skills.py` | `SKILL.md` 技能目录，按需展示并在加载时做注入扫描 |
 | 上下文压缩 | `compression.py` | 四阶段增量摘要与逐会话 `CompressionState` |

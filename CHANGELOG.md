@@ -1,7 +1,20 @@
 # Changelog
 
-## Unreleased
+## v0.8.0 (2026-11-29)
 
+- Add pure memory governance primitives in `cairnkit.memory_governance` (re-exported from
+  `cairnkit`): `SourceKind` (`user_stated`, `observed`, `inferred`), `MemoryProvenance`,
+  `independent_origin_ids` / `has_independent_evidence` (preventing recall feedback loops from
+  counting repeated recalls of the same root source as new evidence), `is_grounded_in_source`
+  (English 5-char stems + digits and CJK bigrams), `is_confirmed_for_injection`, and
+  `RevisionGuard` / `check_commit_guard` (checking revocation generation and Tombstone source
+  exclusions inside the host's commit transaction to block delete-resurrection races).
+- Extend `MemoryItem` with optional `source_kind`, `source_id`, and `attested_by` metadata,
+  and add optional `exclude_source_kinds`, `include_source_kind`, and `require_confirmed`
+  parameters to `render_snapshot` (fully backward compatible with existing callers).
+- Add recallable tool-output elision (`cairnkit.elision`) with deterministic eliders
+  (JSON/CSV/log/text + custom), scoped SQLite recall (`recall_tool_output`), and recall-rate
+  calibration, plus offline example [examples/recallable_elision_demo.py](examples/recallable_elision_demo.py).
 - Support both synchronous and asynchronous `MemoryStore` and `SearchBackend` implementations in
   `make_memory_tool` and `make_search_tool` while preserving synchronous return semantics for
   existing sync stores; expose `ToolSpec.access` on `ToolRecord` and `tool_call`/`tool_result`

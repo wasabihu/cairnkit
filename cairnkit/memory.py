@@ -17,10 +17,11 @@ a person to approve them.
 from __future__ import annotations
 
 import inspect
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Collection
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from cairnkit.memory_governance import is_confirmed_for_injection
 from cairnkit.memory_ops import MemoryPlan, MemoryPlanError, plan_operations, total_chars
 from cairnkit.security import first_threat_message, scan_for_threats
 from cairnkit.tools import Handler, ToolContext, ToolError, ToolSpec, tool_error, tool_result
@@ -33,6 +34,9 @@ class MemoryItem:
     id: str
     text: str
     label: str = ""  # e.g. "preference", shown in brackets
+    source_kind: str = ""  # optional: "user_stated", "observed", "inferred"
+    source_id: str = ""  # optional provenance anchor in host storage
+    attested_by: str = ""  # optional reviewer/user ID attesting an inferred entry
 
 
 def render_snapshot(
@@ -41,12 +45,17 @@ def render_snapshot(
     title: str = "Memory",
     max_chars: int = DEFAULT_SNAPSHOT_CHARS,
     max_items: int | None = None,
+    exclude_source_kinds: Collection[str] = (),
+    include_source_kind: bool = False,
+    require_confirmed: bool = False,
 ) -> tuple[str, list[str]]:
     """Render fitting items in priority order, skipping oversized or duplicate IDs.
 
     Returns the text and the ids that made it in, so callers can verify citations.
-    Items flagged by the context-scope threat scan are left out rather than injected.
+    Items flagged by the context-scope threat scan, listed in ``exclude_source_kinds``,
+    or unconfirmed when ``require_confirmed=True`` are left out rather than injected.
     """
+    excluded = {s.strip() for s in exclude_source_kinds if s and s.strip()}
     lines: list[str] = []
     included: list[str] = []
     used = len(title) + 2
@@ -55,9 +64,18 @@ def render_snapshot(
             break
         if item.id in included:
             continue
+        if excluded and item.source_kind.strip() in excluded:
+            continue
+        if (
+            require_confirmed
+            and item.source_kind.strip()
+            and not is_confirmed_for_injection(item.source_kind, attested_by=item.attested_by)
+        ):
+            continue
         if scan_for_threats(item.text, scope="context"):
             continue
-        label = f"[{item.label}] " if item.label else ""
+        tags = [t for t in (item.label, item.source_kind if include_source_kind else "") if t]
+        label = f"[{' | '.join(tags)}] " if tags else ""
         line = f"- ({item.id}) {label}{item.text}"
         if used + len(line) + 1 > max_chars:
             continue

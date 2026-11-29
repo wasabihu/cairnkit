@@ -1,7 +1,7 @@
 # Design: bounded memory, archive projection and consolidation
 
-Status: **implemented across v0.1–v0.7.0** (`memory.py`, `memory_ops.py`, `memory_layers.py`,
-`memory_archive.py`, `memory_consolidation.py`, `memory_selection.py`). Storage, provenance,
+Status: **implemented across v0.1–v0.8.0** (`memory.py`, `memory_ops.py`, `memory_layers.py`,
+`memory_archive.py`, `memory_consolidation.py`, `memory_governance.py`). Storage, provenance,
 access control and atomic commits stay with the host application; every module here runs in
 process with zero framework or database dependencies.
 
@@ -151,3 +151,34 @@ and rebuild/invalidate views after completion, expiry, deletion, merging or rete
 Do not apply the working-view budget as a total disk-store cap or treat the projection
 as approval for data loss. No model, database, framework or prompt builder is used here.
 This projection extends the original Hermes memory mechanism.
+
+## 3. Governance contracts: provenance, anti-feedback-loop and delete-resurrection guards
+
+`cairnkit.memory_governance` keeps three recurring production invariants explicit without pulling
+database or web-framework dependencies into the runtime:
+
+1. **Source classification (`SourceKind`, `MemoryProvenance`, `is_confirmed_for_injection`).**
+   Every stored entry should record whether it came from `"user_stated"`, `"observed"`, or
+   `"inferred"` evidence plus a non-empty `source_id`. Unverified `"inferred"` entries remain
+   candidates and are excluded from confirmed prompt snapshots via
+   `render_snapshot(..., exclude_source_kinds=("inferred",))` until a user or reviewer attests
+   them (`attested_by`).
+2. **Recall feedback-loop and grounding guards (`independent_origin_ids`,
+   `has_independent_evidence`, `is_grounded_in_source`).**
+   Repeatedly recalling and re-extracting the same root evidence must not inflate confidence or
+   promote an entry to core memory. Derived entries keep their root `origin_ids`, and promotion
+   checks require distinct root origins (`has_independent_evidence(..., min_sources=2)`). Before
+   staging an extracted fact from a turn, hosts can verify lexical grounding against the user's
+   own utterance with `is_grounded_in_source` (English stems/digits + CJK bigrams).
+3. **Revocation generation and Tombstone commit guard (`RevisionGuard`, `check_commit_guard`).**
+   Asynchronous extraction and consolidation workers must capture the host's current revocation
+   `generation` when a job starts. When a user deletes, clears, or disables memory, the host
+   atomically increments `generation`, records the deleted `source_id` in an exclusion (Tombstone)
+   table, and invalidates active conversation snapshots. Before committing any background write,
+   the host acquires its write lock and runs `check_commit_guard(current_generation,
+   candidate_source_ids, guard)`: any generation drift or excluded source aborts the commit so an
+   in-flight job cannot resurrect deleted memory under a fresh ID.
+4. **Scope-first retrieval and permission separation.**
+   Access scope (tenant/org, user, agent, visibility) and deletion/expiry predicates must filter
+   candidate rows *before* ranking or Top-K selection. Memory tier (snapshot vs. archive) defines
+   loading strategy only — never authority or instruction privilege.

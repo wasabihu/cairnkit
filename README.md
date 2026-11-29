@@ -74,7 +74,7 @@ proposed change becomes a saved record. cairnkit provides building blocks for th
 | Tools                | `tools.py`                   | Schema, handler, access level, allowed roles; identity is injected, never taken from the model                 |
 | Loop protection      | `guardrails.py`              | Warns or stops on repeated failing calls and identical results                                                 |
 | System prompt        | `prompt.py`                  | Stable / context / volatile layers, assembled once per conversation for prompt caching                         |
-| Memory               | `memory.py`, `memory_ops.py`, `memory_layers.py`, `memory_archive.py`, `memory_consolidation.py` | Bounded snapshots, write screening, ordinal layers, archive projections, and bounded consolidation ([design](docs/memory-design.md)) |
+| Memory               | `memory.py`, `memory_ops.py`, `memory_layers.py`, `memory_archive.py`, `memory_consolidation.py`, `memory_governance.py` | Bounded snapshots, write screening, provenance & commit guards, ordinal layers, archive projections, and bounded consolidation ([design](docs/memory-design.md)) |
 | History search       | `search.py`                  | One tool, four modes (search, read, context, browse); no model calls                                           |
 | Skills               | `skills.py`                  | `SKILL.md` folders, shown on demand, scanned for injection when loaded                                         |
 | Context compression  | `compression.py`             | Four-phase compaction with incremental summaries and per-conversation `CompressionState`                       |
