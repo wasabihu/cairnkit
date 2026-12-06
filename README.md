@@ -259,6 +259,10 @@ uv run pytest -q && uv run ruff check . && uv run ruff format --check .
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). Security reports: [SECURITY.md](SECURITY.md).
 
+## Security Audits & Commercial Support
+
+Need an independent pre-launch security review for your SaaS, multi-tenant auth/RLS boundaries, or AI/MCP agent stack? I offer fixed-scope **48-hour async written security audits** (zero calls, redacted PoCs, and optional merge-ready patches): [wasabihu.github.io/blog/audit](https://wasabihu.github.io/blog/audit/) · [All open-source & commercial work](https://wasabihu.github.io/blog/work/).
+
 ## License
 
 MIT, see [LICENSE](LICENSE). Ported Hermes Agent code keeps its MIT notice in

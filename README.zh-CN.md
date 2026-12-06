@@ -213,6 +213,10 @@ uv run pytest -q && uv run ruff check . && uv run ruff format --check .
 
 贡献指南见 [CONTRIBUTING.md](CONTRIBUTING.md)，安全漏洞报告方式见 [SECURITY.md](SECURITY.md)。
 
+## 上线前安全审计与商业支持
+
+如果你的 SaaS、多租户鉴权 / RLS 边界或 AI / MCP Agent 工具链需要上线前独立安全复核，我提供固定范围的 **48 小时纯文字异步安全审计**（免开会、脱敏 PoC 报告与可选可合入修复补丁）：[安全审计说明](https://wasabihu.github.io/blog/audit/) · [开源与商业服务总览](https://wasabihu.github.io/blog/work/)。
+
 ## 许可证
 
 MIT 许可证，详见 [LICENSE](LICENSE)。源自 Hermes Agent 的代码在 [NOTICE.md](NOTICE.md) 中完整保留其 MIT 版权声明。
