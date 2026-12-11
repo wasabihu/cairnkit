@@ -246,15 +246,96 @@ def is_grounded_in_source(
     return len(candidate_tokens & source_tokens) / len(candidate_tokens) >= min_overlap
 
 
+@dataclass(frozen=True)
+class GroundingRef:
+    """Reference from a derived summary or view back to its backing source record."""
+
+    source_id: str
+    text: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.source_id or not self.source_id.strip():
+            raise ValueError("source_id must be a non-empty string")
+        object.__setattr__(self, "source_id", self.source_id.strip())
+        object.__setattr__(self, "text", self.text.strip())
+
+
+@dataclass(frozen=True)
+class RetractionReport:
+    """Result of checking summary backing references against live host records."""
+
+    retracted: tuple[GroundingRef, ...] = ()
+    live_ids: tuple[str, ...] = ()
+    cited_count: int = 0
+
+    @property
+    def retracted_ids(self) -> frozenset[str]:
+        """IDs of cited backing records that are no longer live."""
+        return frozenset(ref.source_id for ref in self.retracted)
+
+    @property
+    def needs_rebuild(self) -> bool:
+        """True when every cited backing record vanished and incremental editing cannot salvage."""
+        return self.cited_count > 0 and len(self.retracted) == self.cited_count
+
+    def __bool__(self) -> bool:
+        return bool(self.retracted)
+
+
+def detect_retracted_grounding(
+    refs: Sequence[GroundingRef],
+    live_source_ids: Collection[str],
+) -> RetractionReport:
+    """Partition summary backing refs into live IDs and missing/retracted refs.
+
+    Preserves first-seen order and deduplicates by ``source_id`` so incremental
+    summary refreshes can retract claims whose underlying facts were deleted.
+    """
+    live = {s.strip() for s in live_source_ids if s and s.strip()}
+    retracted: list[GroundingRef] = []
+    live_refs: list[str] = []
+    seen: set[str] = set()
+    for ref in refs:
+        if ref.source_id in seen:
+            continue
+        seen.add(ref.source_id)
+        if ref.source_id in live:
+            live_refs.append(ref.source_id)
+        else:
+            retracted.append(ref)
+    return RetractionReport(
+        retracted=tuple(retracted),
+        live_ids=tuple(live_refs),
+        cited_count=len(seen),
+    )
+
+
+def prune_grounding_refs(
+    refs: Sequence[GroundingRef],
+    acted_ids: Collection[str],
+) -> tuple[GroundingRef, ...]:
+    """Drop only references that were actually retracted in the refresh pass.
+
+    Deferred retracted refs stay in the list so a subsequent refresh still knows
+    the summary cites missing evidence.
+    """
+    drop = {s.strip() for s in acted_ids if s and s.strip()}
+    return tuple(ref for ref in refs if ref.source_id not in drop)
+
+
 __all__ = [
     "SOURCE_KINDS",
     "CommitGuardResult",
+    "GroundingRef",
     "MemoryProvenance",
+    "RetractionReport",
     "RevisionGuard",
     "SourceKind",
     "check_commit_guard",
+    "detect_retracted_grounding",
     "has_independent_evidence",
     "independent_origin_ids",
     "is_confirmed_for_injection",
     "is_grounded_in_source",
+    "prune_grounding_refs",
 ]

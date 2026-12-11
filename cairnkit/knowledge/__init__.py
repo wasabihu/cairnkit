@@ -14,21 +14,24 @@ docs/knowledge-design.md.
 """
 
 from cairnkit.knowledge.backend import KnowledgeSearchBackend, Scope
-from cairnkit.knowledge.base import KnowledgeBase, rrf
+from cairnkit.knowledge.base import Fusion, KnowledgeBase, interleave_fusion, rrf
 from cairnkit.knowledge.chunking import chunk_text, make_chunks
 from cairnkit.knowledge.embedders import DEFAULT_MODEL, Embedder, FastEmbed
 from cairnkit.knowledge.evaluate import Case, evaluate, report, summarise
 from cairnkit.knowledge.model import Chunk, ChunkHit, Document, Query
 from cairnkit.knowledge.sqlite_store import KnowledgeError, SQLiteStore
+from cairnkit.knowledge.temporal import DateWindow, extract_chinese_date_window
 
 __all__ = [
     "DEFAULT_MODEL",
     "Case",
     "Chunk",
     "ChunkHit",
+    "DateWindow",
     "Document",
     "Embedder",
     "FastEmbed",
+    "Fusion",
     "KnowledgeBase",
     "KnowledgeError",
     "KnowledgeSearchBackend",
@@ -37,6 +40,8 @@ __all__ = [
     "Scope",
     "chunk_text",
     "evaluate",
+    "extract_chinese_date_window",
+    "interleave_fusion",
     "make_chunks",
     "report",
     "rrf",

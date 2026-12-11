@@ -10,6 +10,7 @@ from cairnkit.knowledge.model import Chunk, ChunkHit, Document, Query
 from cairnkit.knowledge.sqlite_store import SQLiteStore
 
 Mode = Literal["lexical", "vector", "hybrid"]
+Fusion = Literal["rrf", "interleave"]
 RRF_K = 60
 
 
@@ -36,6 +37,39 @@ def rrf(lists: Sequence[Sequence[ChunkHit]], k: int = RRF_K) -> list[ChunkHit]:
     ]
 
 
+def interleave_fusion(lists: Sequence[Sequence[ChunkHit]]) -> list[ChunkHit]:
+    """Round-robin fusion that preserves each arm's top hits without rank averaging.
+
+    Useful for deduplication or recall where a strong single-arm match (such as a
+    paraphrased vector #1 hit with zero keyword overlap) should stay at the front
+    rather than getting diluted behind multi-arm lexical hits by RRF.
+    """
+    via: dict[str, tuple[str, ...]] = {}
+    ordered_keys: list[str] = []
+    first: dict[str, ChunkHit] = {}
+    max_len = max((len(hits) for hits in lists), default=0)
+    for idx in range(max_len):
+        for hits in lists:
+            if idx >= len(hits):
+                continue
+            hit = hits[idx]
+            key = hit.chunk.id
+            via[key] = tuple(dict.fromkeys([*via.get(key, ()), *hit.via]))
+            if key not in first:
+                first[key] = hit
+                ordered_keys.append(key)
+    return [
+        ChunkHit(
+            first[key].chunk,
+            first[key].document,
+            1.0 / (pos + 1),
+            first[key].snippet,
+            via[key],
+        )
+        for pos, key in enumerate(ordered_keys)
+    ]
+
+
 class KnowledgeBase:
     """Keyword search always; vector search when an ``embedder`` is given.
 
@@ -52,13 +86,17 @@ class KnowledgeBase:
         *,
         mode: Mode | None = None,
         min_similarity: float = 0.4,
+        fusion: Fusion = "rrf",
     ) -> None:
         self.store = store
         self.embedder = embedder
         self.mode: Mode = mode or ("hybrid" if embedder else "lexical")
         if self.mode != "lexical" and embedder is None:
             raise ValueError(f"mode {self.mode!r} needs an embedder")
+        if fusion not in ("rrf", "interleave"):
+            raise ValueError(f"fusion must be 'rrf' or 'interleave', got {fusion!r}")
         self.min_similarity = min_similarity
+        self.fusion: Fusion = fusion
 
     def add(self, document: Document, chunks: Sequence[Chunk] | None = None) -> Document:
         stored = self.store.upsert(document, chunks)
@@ -99,4 +137,7 @@ class KnowledgeBase:
         )
         if self.mode == "vector":
             return vector
-        return rrf([self.store.lexical(query), vector])[: query.limit]
+        lexical = self.store.lexical(query)
+        if self.fusion == "interleave":
+            return interleave_fusion([vector, lexical])[: query.limit]
+        return rrf([lexical, vector])[: query.limit]

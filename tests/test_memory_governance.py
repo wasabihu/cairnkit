@@ -6,14 +6,18 @@ import pytest
 
 from cairnkit import (
     SOURCE_KINDS,
+    GroundingRef,
     MemoryItem,
     MemoryProvenance,
+    RetractionReport,
     RevisionGuard,
     check_commit_guard,
+    detect_retracted_grounding,
     has_independent_evidence,
     independent_origin_ids,
     is_confirmed_for_injection,
     is_grounded_in_source,
+    prune_grounding_refs,
     render_snapshot,
 )
 
@@ -164,3 +168,40 @@ def test_render_snapshot_source_kind_filtering_and_label_formatting():
     assert ids_conf == ["m1", "m3", "m4"]
     assert "evening calls" not in text_conf
     assert "morning check-ins" in text_conf
+
+
+def test_detect_retracted_grounding_partial_full_and_prune():
+    with pytest.raises(ValueError, match="source_id"):
+        GroundingRef(source_id="   ")
+
+    refs = [
+        GroundingRef(source_id=" fact-1 ", text=" Prefers quiet rooms. "),
+        GroundingRef(source_id="fact-2", text="Drinks jasmine tea."),
+        GroundingRef(source_id="fact-1", text="Duplicate entry ignored."),
+        GroundingRef(source_id="fact-3", text="Lives in Hangzhou."),
+    ]
+    partial = detect_retracted_grounding(refs, {"fact-1"})
+    assert isinstance(partial, RetractionReport)
+    assert partial.cited_count == 3
+    assert partial.live_ids == ("fact-1",)
+    assert [r.source_id for r in partial.retracted] == ["fact-2", "fact-3"]
+    assert partial.retracted_ids == frozenset({"fact-2", "fact-3"})
+    assert not partial.needs_rebuild
+    assert bool(partial)
+
+    # Full disappearance triggers full rebuild signal.
+    gone = detect_retracted_grounding(refs, set())
+    assert gone.cited_count == 3
+    assert gone.live_ids == ()
+    assert gone.needs_rebuild
+    assert bool(gone)
+
+    # Empty reference list never flags rebuild.
+    empty = detect_retracted_grounding([], {"fact-1"})
+    assert empty.cited_count == 0
+    assert not empty.needs_rebuild
+    assert not bool(empty)
+
+    # Prune removes only acted-on IDs while keeping deferred retracted refs intact.
+    remaining = prune_grounding_refs(refs[:2] + refs[3:], {"fact-2"})
+    assert [r.source_id for r in remaining] == ["fact-1", "fact-3"]

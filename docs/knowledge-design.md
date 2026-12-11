@@ -200,3 +200,8 @@ word-form, two-character Chinese and near-phrase cases pass; 1/6 other-words), h
 - A vector index (sqlite-vec `vec0` or vec1) when a collection passes tens of thousands of
   chunks; today vectors are scored by a scan.
 - Chinese terms under three characters: an n-gram side index if LIKE scans get slow.
+- Optional extensions already available in `cairnkit.knowledge`:
+  - `interleave_fusion` (`KnowledgeBase(..., fusion="interleave")`) for deduplication/recall where
+    single-arm #1 vector matches must not be diluted behind multi-arm keyword hits by RRF.
+  - `extract_chinese_date_window` (`cairnkit.knowledge.temporal`) for zero-call deterministic
+    Chinese calendar and rolling date-window parsing.

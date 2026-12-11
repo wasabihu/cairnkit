@@ -182,3 +182,9 @@ database or web-framework dependencies into the runtime:
    Access scope (tenant/org, user, agent, visibility) and deletion/expiry predicates must filter
    candidate rows *before* ranking or Top-K selection. Memory tier (snapshot vs. archive) defines
    loading strategy only — never authority or instruction privilege.
+5. **Retracted grounding checks (`GroundingRef`, `RetractionReport`, `detect_retracted_grounding`, `prune_grounding_refs`).**
+   Derived summaries or archive views record backing `GroundingRef(source_id, text)` items. Because
+   incremental watermarks only detect newly added rows, hosts check stored refs against currently
+   live IDs before refreshing: `detect_retracted_grounding` surfaces missing evidence (and sets
+   `needs_rebuild=True` when all backing facts are gone), while `prune_grounding_refs` removes only
+   the IDs actually retracted so deferred retractions are never silently forgotten.
