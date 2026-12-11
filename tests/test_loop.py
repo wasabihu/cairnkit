@@ -292,7 +292,7 @@ async def test_tool_access_is_exposed_in_events_and_records():
     ]
 
 
-async def test_missing_required_tool_argument_returns_error_without_invoking_handler():
+async def test_missing_required_tool_argument_counts_toward_guardrail():
     called = False
     tools = ToolRegistry()
 
@@ -310,22 +310,88 @@ async def test_missing_required_tool_argument_returns_error_without_invoking_han
         called = True
         return {"ok": True}
 
-    model = ScriptedModel([call("lookup", {"note": "x"}, "c1"), say("done")])
-    result = await Agent(spec(tools=["lookup"]), model=model, tools=tools).run("go", ToolContext())
+    calls = [call("lookup", {"note": "x"}, f"c{i}") for i in range(4)]
+    agent = Agent(
+        spec(
+            tools=["lookup"],
+            max_iterations=8,
+            guardrails=GuardrailConfig(exact_failure_warn_after=2, exact_failure_block_after=3),
+        ),
+        model=ScriptedModel([*calls, say("done")]),
+        tools=tools,
+    )
+    result = await agent.run("go", ToolContext())
     assert not called
-    assert result.stop_reason == "completed"
+    assert result.stop_reason == "guardrail"
     assert result.text == "done"
-    assert result.tool_records[0].failed
+    assert len(result.tool_records) == 4
+    assert all(r.failed for r in result.tool_records)
     assert "item_id" in result.tool_records[0].result
+    tool_msgs = [m["content"] for m in result.messages if m.get("role") == "tool"]
+    assert "repeated_exact_failure_warning" not in tool_msgs[0]
+    assert "Inspect the error and change strategy." in tool_msgs[1]
+    assert "Blocked lookup" in result.tool_records[-1].result
 
 
-async def test_guardrail_strips_fresh_identifiers_when_detecting_identical_streak():
+async def test_polling_tool_with_changing_timestamps_is_not_halted():
+    seq = 0
+    tools = ToolRegistry()
+
+    @tools.tool(
+        name="check_job",
+        description="Poll job status.",
+        access="read",
+        parameters={"type": "object", "properties": {"job": {"type": "string"}}},
+    )
+    def check_job(args, ctx):
+        nonlocal seq
+        seq += 1
+        return {"status": "pending", "updated_at": f"2026-12-11T10:00:0{seq}Z"}
+
+    @tools.tool(
+        name="job_admin",
+        description="Admin tool with read-only status action.",
+        access="write",
+        parameters={
+            "type": "object",
+            "properties": {"action": {"type": "string"}, "job": {"type": "string"}},
+        },
+    )
+    def job_admin(args, ctx):
+        nonlocal seq
+        seq += 1
+        return {"status": "pending", "updated_at": f"2026-12-11T10:01:0{seq}Z"}
+
+    read_calls = [call("check_job", {"job": "j1"}, f"r{i}") for i in range(4)]
+    result = await Agent(
+        spec(tools=["check_job"], max_iterations=8),
+        model=ScriptedModel([*read_calls, say("still pending")]),
+        tools=tools,
+    ).run("poll", ToolContext())
+    assert result.stop_reason == "completed"
+    assert result.text == "still pending"
+
+    ro_action_calls = [
+        call("job_admin", {"action": "status", "job": "j1"}, f"a{i}") for i in range(4)
+    ]
+    result2 = await Agent(
+        spec(tools=["job_admin"], max_iterations=8),
+        model=ScriptedModel([*ro_action_calls, say("done polling")]),
+        tools=tools,
+    ).run("poll action", ToolContext())
+    assert result2.stop_reason == "completed"
+    assert result2.text == "done polling"
+    assert not any("has succeeded" in (m.get("content") or "") for m in result2.messages)
+
+
+async def test_mutating_replay_warns_without_halt_while_byte_exact_halts():
     seq = 0
     tools = ToolRegistry()
 
     @tools.tool(
         name="post_note",
         description="Post.",
+        access="write",
         parameters={"type": "object", "properties": {"body": {"type": "string"}}},
     )
     def post_note(args, ctx):
@@ -333,46 +399,46 @@ async def test_guardrail_strips_fresh_identifiers_when_detecting_identical_strea
         seq += 1
         return {"ok": True, "id": f"n-{seq}", "created_at": f"2026-12-11T10:00:0{seq}Z"}
 
-    calls = [call("post_note", {"body": "same"}, f"c{i}") for i in range(4)]
+    @tools.tool(
+        name="echo_static",
+        description="Static.",
+        access="read",
+        parameters={"type": "object", "properties": {"body": {"type": "string"}}},
+    )
+    def echo_static(args, ctx):
+        return {"ok": True, "body": args["body"]}
+
+    # Mutating write returning fresh IDs warns at threshold without halting the turn.
+    write_calls = [call("post_note", {"body": "same"}, f"w{i}") for i in range(3)]
     agent = Agent(
         spec(
             tools=["post_note"],
             max_iterations=8,
-            guardrails=GuardrailConfig(identical_result_halt_after=3),
+            guardrails=GuardrailConfig(mutating_replay_warn_after=2, identical_result_halt_after=3),
         ),
-        model=ScriptedModel([*calls, say("stopped")]),
+        model=ScriptedModel([*write_calls, say("moving on")]),
         tools=tools,
     )
     result = await agent.run("go", ToolContext())
-    assert result.stop_reason == "guardrail"
-    assert "identical_call_streak_halt" in result.tool_records[-1].result or (
-        result.messages[-2]["content"].endswith("Use the result already provided.]")
-    )
+    assert result.stop_reason == "completed"
+    assert result.text == "moving on"
+    tool_msgs = [m["content"] for m in result.messages if m.get("role") == "tool"]
+    assert "has succeeded 2 times in a row" in tool_msgs[1]
+    assert "has succeeded 3 times in a row" in tool_msgs[2]
 
-    # Distinct payload resets the streak even when identifiers change.
-    seq2 = 0
-    tools2 = ToolRegistry()
-
-    @tools2.tool(
-        name="post_note",
-        description="Post.",
-        parameters={"type": "object", "properties": {"body": {"type": "string"}}},
-    )
-    def post_note_varied(args, ctx):
-        nonlocal seq2
-        seq2 += 1
-        return {"ok": True, "status": f"step-{seq2}", "id": f"n-{seq2}"}
-
-    calls2 = [call("post_note", {"body": "same"}, f"d{i}") for i in range(3)]
+    # Byte-identical results still trigger identical_call_streak_halt on the 3rd call.
+    static_calls = [call("echo_static", {"body": "same"}, f"s{i}") for i in range(3)]
     agent2 = Agent(
         spec(
-            tools=["post_note"],
+            tools=["echo_static"],
             max_iterations=8,
             guardrails=GuardrailConfig(identical_result_halt_after=3),
         ),
-        model=ScriptedModel([*calls2, say("all good")]),
-        tools=tools2,
+        model=ScriptedModel([*static_calls, say("stopped")]),
+        tools=tools,
     )
     result2 = await agent2.run("go", ToolContext())
-    assert result2.stop_reason == "completed"
-    assert result2.text == "all good"
+    assert result2.stop_reason == "guardrail"
+    assert result2.text == "stopped"
+    tool_msgs2 = [m["content"] for m in result2.messages if m.get("role") == "tool"]
+    assert "Stopped echo_static" in tool_msgs2[-1]

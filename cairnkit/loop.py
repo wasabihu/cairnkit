@@ -317,6 +317,14 @@ class Agent:
             result.tool_records.append(ToolRecord(call.name, None, content, True))
             return content, False
 
+        decision = guard.before_call(call.name, arguments)
+        if not decision.allows_execution:
+            await _emit(on_event, RunEvent("guardrail", {"tool": call.name, "code": decision.code}))
+            result.tool_records.append(
+                ToolRecord(call.name, arguments, tool_error(decision.message), True, spec.access)
+            )
+            return tool_error(decision.message), True
+
         required = spec.parameters.get("required") if isinstance(spec.parameters, dict) else None
         if isinstance(required, (list, tuple)):
             missing = [k for k in required if isinstance(k, str) and k not in arguments]
@@ -327,15 +335,15 @@ class Agent:
                 result.tool_records.append(
                     ToolRecord(call.name, arguments, content, True, spec.access)
                 )
+                after = guard.after_call(call.name, arguments, content, True, access=spec.access)
+                if after.action == "halt":
+                    await _emit(
+                        on_event, RunEvent("guardrail", {"tool": call.name, "code": after.code})
+                    )
+                    return content + f"\n[{after.message}]", True
+                if after.action == "warn":
+                    return content + f"\n[{after.message}]", False
                 return content, False
-
-        decision = guard.before_call(call.name, arguments)
-        if not decision.allows_execution:
-            await _emit(on_event, RunEvent("guardrail", {"tool": call.name, "code": decision.code}))
-            result.tool_records.append(
-                ToolRecord(call.name, arguments, tool_error(decision.message), True, spec.access)
-            )
-            return tool_error(decision.message), True
 
         await _emit(
             on_event,
@@ -383,7 +391,9 @@ class Agent:
                 elided_chars=elision.elided_chars,
             )
         await _emit(on_event, RunEvent("tool_result", event_data))
-        after = guard.after_call(call.name, arguments, outcome.result, outcome.failed)
+        after = guard.after_call(
+            call.name, arguments, outcome.result, outcome.failed, access=spec.access
+        )
         if after.action == "halt":
             await _emit(on_event, RunEvent("guardrail", {"tool": call.name, "code": after.code}))
             return content + f"\n[{after.message}]", True

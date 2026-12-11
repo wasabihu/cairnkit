@@ -1,5 +1,5 @@
-# Adapted from hermes-agent v1.0.2 (750c82d): agent/tool_guardrails.py and
-# tools/results.py
+# Adapted from hermes-agent v1.0.2 (750c82d): agent/tool_guardrails.py
+# (is_rate_limited originally from v0.23.0 agent/tool_result_classification.py).
 # Copyright (c) 2025 Nous Research. MIT License. Condensed to the per-turn loop detectors.
 """Per-turn tool loop detection. Side-effect free: returns decisions, the loop acts on them."""
 
@@ -21,6 +21,7 @@ class GuardrailConfig:
     exact_failure_block_after: int = 3
     same_tool_failure_halt_after: int = 5
     identical_result_halt_after: int = 3
+    mutating_replay_warn_after: int = 2
 
 
 @dataclass(frozen=True)
@@ -75,6 +76,23 @@ _IDENTIFIER_KEYS = frozenset(
     }
 )
 _IDENTIFIER_KEY_SUFFIXES = ("_id", "_ids", "_url", "_uri", "_at", "_ts", "Id", "Ids", "Url", "At")
+_READ_ONLY_ACTIONS = frozenset(
+    {
+        "list",
+        "status",
+        "get",
+        "show",
+        "read",
+        "view",
+        "search",
+        "poll",
+        "wait",
+        "log",
+        "logs",
+        "info",
+        "describe",
+    }
+)
 
 
 def _is_identifier_key(key: Any) -> bool:
@@ -123,6 +141,8 @@ class GuardrailController:
         self._tool_failures: Counter[str] = Counter()
         self._last: tuple[str, str] | None = None
         self._identical_streak = 0
+        self._replay_last: tuple[str, str] | None = None
+        self._replay_streak = 0
 
     def before_call(self, tool_name: str, arguments: dict[str, Any]) -> Decision:
         count = self._exact_failures[signature(tool_name, arguments)]
@@ -136,10 +156,20 @@ class GuardrailController:
         return Decision()
 
     def after_call(
-        self, tool_name: str, arguments: dict[str, Any], result: str, failed: bool
+        self,
+        tool_name: str,
+        arguments: dict[str, Any],
+        result: str,
+        failed: bool,
+        *,
+        access: str = "read",
     ) -> Decision:
         sig = signature(tool_name, arguments)
         if failed:
+            self._last = None
+            self._identical_streak = 0
+            self._replay_last = None
+            self._replay_streak = 0
             # A throttled call retried after its cooldown is the right move, not a replay: keep
             # it out of the identical-arguments streak. It still counts per tool, so a dead
             # endpoint is bounded by the halt below.
@@ -162,9 +192,9 @@ class GuardrailController:
                     "arguments. Inspect the error and change strategy.",
                 )
             return Decision()
-        current = (sig, _replay_result_hash(result))
-        self._identical_streak = self._identical_streak + 1 if current == self._last else 1
-        self._last = current
+        raw_current = (sig, hashlib.sha256(result.encode()).hexdigest())
+        self._identical_streak = self._identical_streak + 1 if raw_current == self._last else 1
+        self._last = raw_current
         if self._identical_streak >= self.config.identical_result_halt_after:
             return Decision(
                 "halt",
@@ -172,4 +202,25 @@ class GuardrailController:
                 f"Stopped {tool_name}: the same call returned the same result "
                 f"{self._identical_streak} times in a row. Use the result already provided.",
             )
+        action_val = arguments.get("action") if isinstance(arguments, dict) else None
+        is_mutating = access in ("propose", "write") and not (
+            isinstance(action_val, str) and action_val.strip().lower() in _READ_ONLY_ACTIONS
+        )
+        if is_mutating:
+            replay_current = (sig, _replay_result_hash(result))
+            self._replay_streak = (
+                self._replay_streak + 1 if replay_current == self._replay_last else 1
+            )
+            self._replay_last = replay_current
+            if self._replay_streak >= self.config.mutating_replay_warn_after:
+                return Decision(
+                    "warn",
+                    "repeated_successful_replay_warning",
+                    f"{tool_name} has succeeded {self._replay_streak} times in a row with "
+                    "identical arguments (apart from fresh IDs or timestamps). The action is "
+                    "already done; move on instead of duplicating its effect.",
+                )
+        else:
+            self._replay_last = None
+            self._replay_streak = 0
         return Decision()

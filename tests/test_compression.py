@@ -464,7 +464,15 @@ def test_hidden_reasoning_fields_count_toward_message_tokens():
         "reasoning_content": "step by step analysis " * 40,
         "reasoning": [{"type": "thinking", "text": "more hidden reasoning " * 20}],
     }
-    assert estimate_message_tokens(with_reasoning) > estimate_message_tokens(plain) + 200
+    assert estimate_message_tokens(with_reasoning) == estimate_message_tokens(plain)
+    assert estimate_message_tokens(with_reasoning, count_reasoning=True) > (
+        estimate_message_tokens(plain) + 200
+    )
+    default_comp = ContextCompressor(context_window=2000)
+    opted_comp = ContextCompressor(
+        context_window=2000, config=CompressionConfig(count_reasoning=True)
+    )
+    assert opted_comp.estimate([with_reasoning]) > default_comp.estimate([with_reasoning]) + 200
 
 
 def test_summary_prompt_language_rule_varies_with_user_turns():
@@ -473,3 +481,43 @@ def test_summary_prompt_language_rule_varies_with_user_turns():
     assert "language of the user's own messages" in with_user
     without_user = c._prompt("Assistant: 分析结果", None, None, 1000, has_user_turns=False)
     assert "dominant natural language of the source turns" in without_user
+
+
+async def test_tool_heavy_middle_still_uses_user_language_when_user_turn_is_in_tail():
+    model = ScriptedModel([say(SUMMARY)])
+    c = ContextCompressor(
+        context_window=2000,
+        summary_model=model,
+        config=CompressionConfig(protect_last_n=1, min_tail_user_messages=1),
+        today=lambda: date(2026, 12, 11),
+    )
+    # Middle turns contain only assistant prose + tool results (no user turn); the real
+    # Chinese user message sits in the protected tail.
+    messages: list[dict] = [{"role": "system", "content": "sys"}]
+    for i in range(8):
+        call_id = f"c{i}"
+        messages.append(
+            {
+                "role": "assistant",
+                "content": (
+                    f"Step {i} English technical observation about API latency and retries. " * 8
+                ),
+                "tool_calls": [
+                    {
+                        "id": call_id,
+                        "type": "function",
+                        "function": {"name": "read", "arguments": "{}"},
+                    }
+                ],
+            }
+        )
+        messages.append(
+            {"role": "tool", "tool_call_id": call_id, "content": f"English log line {i} " * 20}
+        )
+    messages.append({"role": "user", "content": "请用中文继续总结刚才的分析。"})
+
+    res = await c.compress(messages, CompressionState(), force=True)
+    assert res.changed
+    assert len(model.requests) == 1
+    prompt_text = model.requests[0]["messages"][0]["content"]
+    assert "language of the user's own messages" in prompt_text

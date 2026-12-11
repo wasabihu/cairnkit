@@ -178,7 +178,7 @@ def _content_text(content: Any) -> str:
     return str(content)
 
 
-def estimate_message_tokens(message: Message) -> int:
+def estimate_message_tokens(message: Message, *, count_reasoning: bool = False) -> int:
     tokens = 4 + estimate_text_tokens(_content_text(message.get("content")))
     content = message.get("content")
     if isinstance(content, list):
@@ -187,22 +187,27 @@ def estimate_message_tokens(message: Message) -> int:
         )
     if message.get("tool_calls"):
         tokens += estimate_text_tokens(json.dumps(message["tool_calls"], ensure_ascii=False))
-    for key in ("reasoning_content", "reasoning"):
-        reasoning = message.get(key)
-        if isinstance(reasoning, str) and reasoning:
-            tokens += estimate_text_tokens(reasoning)
-        elif isinstance(reasoning, list):
-            for part in reasoning:
-                if isinstance(part, str) and part:
-                    tokens += estimate_text_tokens(part)
-                elif isinstance(part, dict) and isinstance(part.get("text"), str) and part["text"]:
-                    tokens += estimate_text_tokens(part["text"])
+    if count_reasoning:
+        for key in ("reasoning_content", "reasoning"):
+            reasoning = message.get(key)
+            if isinstance(reasoning, str) and reasoning:
+                tokens += estimate_text_tokens(reasoning)
+            elif isinstance(reasoning, list):
+                for part in reasoning:
+                    if isinstance(part, str) and part:
+                        tokens += estimate_text_tokens(part)
+                    elif (
+                        isinstance(part, dict)
+                        and isinstance(part.get("text"), str)
+                        and part["text"]
+                    ):
+                        tokens += estimate_text_tokens(part["text"])
     return tokens
 
 
-def estimate_tokens(messages: list[Message]) -> int:
+def estimate_tokens(messages: list[Message], *, count_reasoning: bool = False) -> int:
     """Local estimate. Prefer :meth:`ContextCompressor.estimate`, which anchors on real usage."""
-    return sum(estimate_message_tokens(m) for m in messages)
+    return sum(estimate_message_tokens(m, count_reasoning=count_reasoning) for m in messages)
 
 
 # --------------------------------------------------------------------------- config & state
@@ -230,6 +235,9 @@ class CompressionConfig:
     quote_user_messages: bool = True
     abort_on_summary_failure: bool = False  # keep the transcript instead of a fallback summary
     summary_timeout_hint: str = ""
+    count_reasoning: bool = (
+        False  # include reasoning_content/reasoning fields when estimating tokens
+    )
 
 
 @dataclass
@@ -366,9 +374,12 @@ class ContextCompressor:
             state.anchor_messages = messages
 
     def estimate(self, messages: list[Message], state: CompressionState | None = None) -> int:
+        cr = self.config.count_reasoning
         if state is not None and state.anchor_tokens and 0 < state.anchor_messages <= len(messages):
-            return state.anchor_tokens + estimate_tokens(messages[state.anchor_messages :])
-        return estimate_tokens(messages)
+            return state.anchor_tokens + estimate_tokens(
+                messages[state.anchor_messages :], count_reasoning=cr
+            )
+        return estimate_tokens(messages, count_reasoning=cr)
 
     # ---- gate
 
@@ -419,9 +430,10 @@ class ContextCompressor:
         head_end = self._head_end(result.messages, state)
         tail_start = self._find_tail_cut(result.messages, head_end)
 
+        cr = self.config.count_reasoning
         # Phase 1: prune old tool output (cheap, no model call).
         self._prune(result, head_end, tail_start)
-        if not force and estimate_tokens(result.messages) < self.trigger_tokens:
+        if not force and estimate_tokens(result.messages, count_reasoning=cr) < self.trigger_tokens:
             return self._finish(result, state, before, summarised=False)
         if tail_start <= head_end:
             result.reason = "nothing between the protected head and tail"
@@ -432,14 +444,17 @@ class ContextCompressor:
         previous = state.previous_summary or _find_previous_summary(middle)
         turns = [m for m in middle if not _is_summary_message(m)]
         mechanical = self._mechanical_sections(turns, len(middle))
-        middle_tokens = estimate_tokens(middle)
+        middle_tokens = estimate_tokens(middle, count_reasoning=cr)
         expected = estimate_text_tokens(SUMMARY_PREFIX + mechanical) + self.summary_budget(
             middle_tokens
         )
         if middle_tokens < expected:  # the summary would not be smaller than what it replaces
             result.reason = "too little to summarise yet"
             return self._finish(result, state, before, summarised=False)
-        summary, fallback, abort = await self._summarize(turns, previous, focus, state, result)
+        has_user_turns = any(_is_real_user(m) for m in result.messages)
+        summary, fallback, abort = await self._summarize(
+            turns, previous, focus, state, result, has_user_turns=has_user_turns
+        )
         if abort:
             result.aborted = True
             result.reason = state.last_error or "summary failed; transcript kept"
@@ -452,7 +467,9 @@ class ContextCompressor:
         assembled = _sanitize_tool_pairs(
             [*result.messages[:head_end], *_attach_summary(summary, result.messages[tail_start:])]
         )
-        if estimate_tokens(assembled) >= estimate_tokens(result.messages):
+        if estimate_tokens(assembled, count_reasoning=cr) >= estimate_tokens(
+            result.messages, count_reasoning=cr
+        ):
             result.summary, result.summarized_messages, result.used_fallback = None, 0, False
             result.reason = "a summary would not save space"
             return self._finish(result, state, before, summarised=False)
@@ -464,7 +481,9 @@ class ContextCompressor:
     def _finish(
         self, result: CompressionResult, state: CompressionState, before: int, *, summarised: bool
     ) -> CompressionResult:
-        result.tokens_after = estimate_tokens(result.messages)
+        result.tokens_after = estimate_tokens(
+            result.messages, count_reasoning=self.config.count_reasoning
+        )
         if result.changed:
             state.anchor_tokens, state.anchor_messages = None, 0  # the provider has not seen this
         saved = 1 - result.tokens_after / before if before else 0
@@ -571,9 +590,10 @@ class ContextCompressor:
         # Hermes: the row floor is opportunistic. It only applies when the token ceiling could
         # not even hold that many (empty) rows; otherwise oversized rows must not ride it.
         walk_floor = 0 if ceiling >= min_tail * estimate_message_tokens({}) else min_tail
-        cut = self._walk(messages, head_end, ceiling, walk_floor)
+        cr = self.config.count_reasoning
+        cut = self._walk(messages, head_end, ceiling, walk_floor, count_reasoning=cr)
         if cut <= head_end + 1:  # everything fits the ceiling: retry with the plain budget
-            cut = self._walk(messages, head_end, budget, min_tail)
+            cut = self._walk(messages, head_end, budget, min_tail, count_reasoning=cr)
         if cut <= head_end + 1:  # still everything: keep only the recent floor
             cut = n - min_tail
         cut = min(cut, n - 1)  # the newest row always stays
@@ -592,11 +612,18 @@ class ContextCompressor:
         return max(_align_backward(messages, cut), head_end)
 
     @staticmethod
-    def _walk(messages: list[Message], head_end: int, ceiling: int, floor: int) -> int:
+    def _walk(
+        messages: list[Message],
+        head_end: int,
+        ceiling: int,
+        floor: int,
+        *,
+        count_reasoning: bool = False,
+    ) -> int:
         n = len(messages)
         cut, used = n, 0
         while cut > head_end + 1:
-            cost = estimate_message_tokens(messages[cut - 1])
+            cost = estimate_message_tokens(messages[cut - 1], count_reasoning=count_reasoning)
             if n - cut >= floor and used + cost > ceiling:
                 break
             used += cost
@@ -612,14 +639,18 @@ class ContextCompressor:
         focus: str | None,
         state: CompressionState,
         result: CompressionResult,
+        *,
+        has_user_turns: bool | None = None,
     ) -> tuple[str, bool, bool]:
         """Returns (summary, used_fallback, abort)."""
         if self.summary_model is not None:
             records = [_render(m) for m in turns]
             body = _sample_records(records)
             budget = self.summary_budget(estimate_text_tokens(body))
-            has_user_turns = any(_is_real_user(m) for m in turns)
-            prompt = self._prompt(body, previous, focus, budget, has_user_turns=has_user_turns)
+            user_turns_present = (
+                any(_is_real_user(m) for m in turns) if has_user_turns is None else has_user_turns
+            )
+            prompt = self._prompt(body, previous, focus, budget, has_user_turns=user_turns_present)
             models = [self.summary_model]
             if self.fallback_model is not None and self.fallback_model is not self.summary_model:
                 models.append(self.fallback_model)
