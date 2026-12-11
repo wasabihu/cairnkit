@@ -1,5 +1,5 @@
-# Adapted from hermes-agent v0.23.0 (2bd378e): agent/tool_guardrails.py and
-# agent/tool_result_classification.py
+# Adapted from hermes-agent v1.0.2 (750c82d): agent/tool_guardrails.py and
+# tools/results.py
 # Copyright (c) 2025 Nous Research. MIT License. Condensed to the per-turn loop detectors.
 """Per-turn tool loop detection. Side-effect free: returns decisions, the loop acts on them."""
 
@@ -58,6 +58,57 @@ def is_rate_limited(result: str) -> bool:
     return isinstance(text, str) and bool(_RATE_LIMIT.search(text))
 
 
+_IDENTIFIER_KEYS = frozenset(
+    {
+        "id",
+        "ids",
+        "uuid",
+        "guid",
+        "url",
+        "uri",
+        "href",
+        "link",
+        "etag",
+        "timestamp",
+        "created",
+        "updated",
+    }
+)
+_IDENTIFIER_KEY_SUFFIXES = ("_id", "_ids", "_url", "_uri", "_at", "_ts", "Id", "Ids", "Url", "At")
+
+
+def _is_identifier_key(key: Any) -> bool:
+    return isinstance(key, str) and (
+        key.lower() in _IDENTIFIER_KEYS or key.endswith(_IDENTIFIER_KEY_SUFFIXES)
+    )
+
+
+def _without_identifiers(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {k: _without_identifiers(v) for k, v in value.items() if not _is_identifier_key(k)}
+    if isinstance(value, list):
+        return [_without_identifiers(v) for v in value]
+    return value
+
+
+def _replay_result_hash(result: str) -> str:
+    """Fingerprint a tool result while stripping volatile identifier/timestamp fields."""
+    try:
+        parsed = json.loads(result)
+    except (ValueError, TypeError):
+        return hashlib.sha256(result.encode()).hexdigest()
+    if not isinstance(parsed, (dict, list)):
+        return hashlib.sha256(result.encode()).hexdigest()
+    canonical = json.dumps(
+        _without_identifiers(parsed),
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        default=str,
+    )
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
 def signature(tool_name: str, arguments: dict[str, Any]) -> str:
     canonical = json.dumps(
         arguments, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str
@@ -111,7 +162,7 @@ class GuardrailController:
                     "arguments. Inspect the error and change strategy.",
                 )
             return Decision()
-        current = (sig, hashlib.sha256(result.encode()).hexdigest())
+        current = (sig, _replay_result_hash(result))
         self._identical_streak = self._identical_streak + 1 if current == self._last else 1
         self._last = current
         if self._identical_streak >= self.config.identical_result_halt_after:

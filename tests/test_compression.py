@@ -452,3 +452,24 @@ def test_input_image_parts_are_counted_and_stripped_like_other_images():
     assert estimate_message_tokens(msg) >= 1_500
     stripped = _strip_images(msg["content"])
     assert stripped[0]["type"] == "text"
+
+
+def test_hidden_reasoning_fields_count_toward_message_tokens():
+    from cairnkit.compression import estimate_message_tokens
+
+    plain = {"role": "assistant", "content": "ok"}
+    with_reasoning = {
+        "role": "assistant",
+        "content": "ok",
+        "reasoning_content": "step by step analysis " * 40,
+        "reasoning": [{"type": "thinking", "text": "more hidden reasoning " * 20}],
+    }
+    assert estimate_message_tokens(with_reasoning) > estimate_message_tokens(plain) + 200
+
+
+def test_summary_prompt_language_rule_varies_with_user_turns():
+    c = ContextCompressor(context_window=2000, today=lambda: date(2026, 12, 11))
+    with_user = c._prompt("User: 请继续", None, None, 1000, has_user_turns=True)
+    assert "language of the user's own messages" in with_user
+    without_user = c._prompt("Assistant: 分析结果", None, None, 1000, has_user_turns=False)
+    assert "dominant natural language of the source turns" in without_user

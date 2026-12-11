@@ -291,3 +291,32 @@ async def test_fallback_cooldown_is_isolated_per_model_instance():
     second._responses.append(say("still-up"))
     assert (await chain.complete([])).content == "still-up"
     assert first.calls == 1
+
+
+def test_error_classification_v102_additions():
+    region = classify_error(
+        ModelAPIError(
+            403,
+            "unsupported_country_region_territory",
+            {"error": {"code": "unsupported_country_region_territory"}},
+        )
+    )
+    assert region.reason is FailoverReason.region_blocked and region.should_fallback
+
+    guardrail = classify_error(
+        ModelAPIError(403, "Request blocked: prompt injection patterns detected")
+    )
+    assert guardrail.reason is FailoverReason.guardrail_blocked
+    assert not guardrail.retryable and not guardrail.should_fallback
+
+    bad_key_400 = classify_error(ModelAPIError(400, "Incorrect API key provided"))
+    assert bad_key_400.reason is FailoverReason.auth
+
+    tgi = classify_error(ModelAPIError(422, "`inputs` tokens + `max_new_tokens` must be <= 4096"))
+    assert tgi.reason is FailoverReason.context_overflow and tgi.should_compress
+
+    dashscope = classify_error(ModelAPIError(400, "Range of input length should be [1, 129024]"))
+    assert dashscope.reason is FailoverReason.context_overflow and dashscope.should_compress
+
+    opencode = classify_error(ModelAPIError(400, "decoded body exceeds 50331648 bytes"))
+    assert opencode.reason is FailoverReason.payload_too_large and opencode.should_compress

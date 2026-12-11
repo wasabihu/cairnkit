@@ -1,4 +1,4 @@
-# Adapted from hermes-agent v0.22.2 (d923a5e): agent/conversation_loop.py,
+# Adapted from hermes-agent v1.0.2 (750c82d): agent/conversation_loop.py,
 # agent/turn_tool_round.py, agent/turn_tool_validation.py. Copyright (c) 2025 Nous Research.
 # MIT License. Rewritten as an async loop without the CLI/gateway concerns.
 """The agent loop: call the model, run the tools it asks for, repeat, answer.
@@ -316,6 +316,18 @@ class Agent:
             content = tool_error("arguments must be a JSON object matching the tool's parameters")
             result.tool_records.append(ToolRecord(call.name, None, content, True))
             return content, False
+
+        required = spec.parameters.get("required") if isinstance(spec.parameters, dict) else None
+        if isinstance(required, (list, tuple)):
+            missing = [k for k in required if isinstance(k, str) and k not in arguments]
+            if missing:
+                content = tool_error(
+                    f"missing required argument(s) for {call.name}: {', '.join(missing)}"
+                )
+                result.tool_records.append(
+                    ToolRecord(call.name, arguments, content, True, spec.access)
+                )
+                return content, False
 
         decision = guard.before_call(call.name, arguments)
         if not decision.allows_execution:

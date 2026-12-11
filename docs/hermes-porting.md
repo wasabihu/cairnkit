@@ -1,6 +1,6 @@
 # Hermes Agent porting map
 
-> Reference: Hermes Agent **v0.23.0** (commit `2bd378e`, MIT; first port from v0.22.2, `d923a5e`). The source can be checked out
+> Reference: Hermes Agent **v1.0.2** (commit `750c82d`, MIT; previous ports: `v0.22.2` `d923a5e`, `v0.23.0` `2bd378e`). The source can be checked out
 > under `reference/hermes-agent/` for comparison (see [reference/README.md](../reference/README.md)).
 > Goal: **keep Hermes' good design**, and adapt it to web applications where many people
 > share data, memory lives in a database and a person approves changes.
@@ -82,7 +82,7 @@ configuration and permissions.**
 
 ### 4. Memory
 
-- **Hermes files:** `tools/memory_tool.py`, `tools/memory_tool_store.py`, `agent/memory_manager.py`, `agent/memory_provider.py`, `tools/threat_patterns.py`
+- **Hermes files:** `tools/memory_tool.py`, `tools/memory_tool_store.py`, `agent/memory_manager.py`, `agent/memory_provider.py`, `approval/threat_patterns.py` (moved from `tools/threat_patterns.py` in v1.0.x)
 - **Kept:** capacity limits counted in characters (model independent); a **frozen snapshot** per conversation, so writes do not change the prompt mid-way; one tool with `add` / `patch` / `remove` and batches; `patch` finds the entry by a unique quoted fragment and explains when it matches nothing or several entries; injection scanning before writing; over-limit writes are refused with a hint, never silently truncated.
 - **Changed:** storage is a `MemoryStore` the host implements (for example a database table per customer); the store decides whether a plan is applied or queued for approval; file locks are replaced by the host's transactions.
 
@@ -170,6 +170,7 @@ One line per Hermes release checked, including releases not followed (say why). 
 | ---------- | ------------------- | ------------------------------------- | -------- |
 | 2026-10-20 | v0.22.2 (`d923a5e`) | Initial port, all 13 mechanisms above | v0.1.0   |
 | 2026-11-09 | v0.23.0 (`2bd378e`) | Took 13 changes, skipped 17, 2 later (below) | v0.5.0   |
+| 2026-12-11 | v1.0.2 (`750c82d`) | Selective port: security, guardrails, validation, error classifier, compression; skipped gateway/UI/plugin/host-storage changes (below) | unreleased |
 
 ### v0.23.0 (`2bd378e`), checked 2026-11-09
 
@@ -215,6 +216,22 @@ Decisions follow [upgrading-hermes.md](upgrading-hermes.md#4-decide-change-by-ch
 
 Modules whose Hermes sources changed but whose port did not (`delegate.py`, `skills.py`, `curator.py`,
 `prompt.py`, `loop.py`) keep their v0.22.2 header: they were checked against v0.23.0 and nothing was taken.
+
+### v1.0.2 (`750c82d`), checked 2026-12-11
+
+Compared local `v0.23.0` reference against `NousResearch/hermes-agent@v1.0.2` (`750c82d8c6ea29fe0d431cd71d4baef86692eb64`).
+Decisions follow [upgrading-hermes.md](upgrading-hermes.md#4-decide-change-by-change):
+
+| Area        | Hermes change                                                                                                                            | Decision | Reason                                                                                                                                                                     |
+| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Security    | `approval/threat_patterns.py` (moved from `tools/threat_patterns.py`): bounded quantifiers, `_CHUNK_OVERLAP = 4096` window boundary re-match, `FORGET_RULES_RE` + `mask_negated_forget`, Unicode TAG block (`U+E0000..U+E007F`) with RGI subdivision-flag exemption | Take     | Security rules are taken by default; prevents ReDoS, chunk-edge lookahead false positives, and TAG ASCII smuggling while keeping negated "don't forget" prose unblocked.    |
+| Guardrails  | `agent/tool_guardrails.py`: `_replay_result_hash` strips volatile ID/URL/timestamp fields when detecting identical successful-call loops | Take     | Detects no-progress replay loops even when handlers return fresh record IDs or timestamps. Kept `cairnkit`'s `allow`/`warn`/`block`/`halt` contract (skipped `steer`/UI/terminal rules). |
+| Loop        | `agent/turn_tool_validation.py`: reject tool calls missing `required` schema parameters with explicit field names before dispatch       | Take     | Returns an immediate tool-role error listing missing fields without halting the turn; skipped deferred `tool_call` catalog bridge and native sidecar blocks.               |
+| Model calls | `agent/error_classifier.py`: `region_blocked` (403), `guardrail_blocked` (403), HTTP 400 auth patterns, TGI/DashScope/SiliconFlow/DeepInfra overflow & `decoded body exceeds N bytes` | Take     | Improves OpenAI-compatible & OpenRouter routing and compression recovery; skipped Nous/Codex/Bedrock/Anthropic credential-pool rules.                                     |
+| Model calls | `agent/fallback_cooldown.py`: gateway primary-route restoration cooldowns and `hermes_time.deadline_clock()`                             | Skip     | Stateless `FallbackModel` already isolates per-instance monotonic cooldowns with no gateway route-restoration loop.                                                        |
+| Compression | `agent/context_compressor.py`: user-authored language anchor rule (`has_user_turns`) and hidden `reasoning_content` / `reasoning` token estimation | Take     | Prevents CJK/non-English summaries drifting to English from assistant/tool text and avoids under-counting reasoning tokens; skipped mixin split, disk archiving & native Anthropic replay. |
+| Memory      | `tools/memory_tool.py`, `tools/memory_tool_store.py`: `approval/` import move, `host_feature_enabled("builtin_memory")` guard, Windows `msvcrt` lock guard | Skip     | `cairnkit` delegates storage/locking to the host and has independent governance (`memory_governance.py`, `memory_archive.py`).                                              |
+| Other areas | `agent/background_review.py`, `agent/curator.py`, `agent/usage_anchor.py`, `agent/context_compressor_tail.py`, `skills`, `delegate`, `search`, `titles`, `prompt` | Skip     | Gateway persistence handles, plugin session forks, local disk archives, Desktop/Webapp UI, and Hermes-home features with no counterpart in `cairnkit`.                      |
 
 ### 2026-11-14: bounded consolidation, v0.23.1
 

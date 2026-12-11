@@ -1,4 +1,4 @@
-# Adapted from hermes-agent v0.23.0 (2bd378e): agent/error_classifier.py and
+# Adapted from hermes-agent v1.0.2 (750c82d): agent/error_classifier.py and
 # agent/timeout_error_summary.py
 # Copyright (c) 2025 Nous Research. MIT License. Condensed to OpenAI-compatible endpoints.
 """Classify model API failures into a recovery decision.
@@ -29,6 +29,8 @@ class FailoverReason(enum.Enum):
     payload_too_large = "payload_too_large"  # 413, or a 400 naming a body byte cap: compress
     model_not_found = "model_not_found"  # 404 / invalid model id: fall back to another model
     provider_policy_blocked = "provider_policy_blocked"  # data policy excluded every endpoint
+    region_blocked = "region_blocked"  # 403 region/country block: key is healthy, fall back
+    guardrail_blocked = "guardrail_blocked"  # prompt-injection guardrail rejected payload
     content_policy_blocked = "content_policy_blocked"  # safety filter: same input fails again
     format_error = "format_error"  # 400 malformed request: abort
     unknown = "unknown"
@@ -61,7 +63,15 @@ class ModelAPIError(Exception):
 _CONTEXT_PATTERNS = (
     "context length",
     "context_length",
+    "context_length_exceeded",
+    "context_window_exceeded",
     "maximum context",
+    "maximum allowed input length",
+    "exceeds maximum input length",
+    "range of input length should be",
+    "must be less than max_seq_len",
+    "`inputs` tokens + `max_new_tokens`",
+    "`inputs` must have less than",
     "too many tokens",
     "prompt is too long",
     "reduce the length",
@@ -69,17 +79,34 @@ _CONTEXT_PATTERNS = (
 )
 _BILLING_PATTERNS = ("insufficient credits", "insufficient_quota", "key limit exceeded", "credit")
 _POLICY_PATTERNS = ("data policy", "no endpoints found matching your data policy")
+_REGION_BLOCKED_PATTERNS = (
+    "unsupported_country_region_territory",
+    "country, region, or territory not supported",
+    "not available in your country",
+    "not available in your region",
+    "not supported in your region",
+    "user location is not supported",
+    "region is not supported",
+)
+_GUARDRAIL_PATTERNS = ("prompt injection patterns detected",)
+_400_AUTH_PATTERNS = (
+    "incorrect api key provided",
+    "api key not valid",
+    "api_key_invalid",
+    "no api key passed in",
+)
 _CONTENT_PATTERNS = ("content policy", "flagged", "moderation", "safety")
 
 
-# Hermes v0.23.0: byte-limited gateways report an oversized request BODY as a 400 (Novita
-# "request body too large, must be less than 20MB", Z.AI "Request size exceeds the limit of
-# ..."). Compressing helps; retrying the same body does not. A subject AND an overflow word are
-# both required, so field-length complaints stay out; a cap counted in tokens keeps its rules.
+# Hermes v0.23.0 / v1.0.2: byte-limited gateways report an oversized request BODY as a 400 (Novita
+# "request body too large, must be less than 20MB", Z.AI "Request size exceeds the limit of ...",
+# OpenCode Go "decoded body exceeds 50331648 bytes"). Compressing helps; retrying the same body
+# does not.
 _BYTE_SIZE_SUBJECT = re.compile(
     r"(?<!response )\b(?:(?:request ?size|(?:request )?(?:body|payload) size)(?: is)? "
     r"(?:exceed|too large|too big)"
-    r"|request body(?: is)? too large|(?:request )?payload(?: is)? too large)"
+    r"|request body(?: is)? too large|(?:request )?payload(?: is)? too large"
+    r"|(?:decoded|request) body exceeds \d+ bytes)"
 )
 _BYTE_SIZE_OVERFLOW = re.compile(r"exceed|too large|too big")
 _TOKEN_COUNT = re.compile(r"\btokens?\b")
@@ -164,6 +191,10 @@ def classify_error(error: BaseException) -> ClassifiedError:
     if status == 401:
         return verdict(FailoverReason.auth)
     if status == 403:
+        if any(p in text for p in _GUARDRAIL_PATTERNS):
+            return verdict(FailoverReason.guardrail_blocked)
+        if any(p in text for p in _REGION_BLOCKED_PATTERNS):
+            return verdict(FailoverReason.region_blocked, should_fallback=True)
         if any(p in text for p in _POLICY_PATTERNS):
             return verdict(FailoverReason.provider_policy_blocked, should_fallback=True)
         return verdict(FailoverReason.auth)
@@ -182,6 +213,8 @@ def classify_error(error: BaseException) -> ClassifiedError:
     if status == 400:
         if _is_byte_size_limit_message(error.message):
             return verdict(FailoverReason.payload_too_large, should_compress=True)
+        if any(p in text for p in _400_AUTH_PATTERNS):
+            return verdict(FailoverReason.auth)
         if any(p in text for p in _CONTENT_PATTERNS):
             return verdict(FailoverReason.content_policy_blocked)
         return verdict(FailoverReason.format_error)

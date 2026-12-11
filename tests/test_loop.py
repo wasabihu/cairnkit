@@ -290,3 +290,89 @@ async def test_tool_access_is_exposed_in_events_and_records():
         ("tool_call", "inspect_rec", "read"),
         ("tool_result", "inspect_rec", "read"),
     ]
+
+
+async def test_missing_required_tool_argument_returns_error_without_invoking_handler():
+    called = False
+    tools = ToolRegistry()
+
+    @tools.tool(
+        name="lookup",
+        description="Lookup item.",
+        parameters={
+            "type": "object",
+            "properties": {"item_id": {"type": "string"}, "note": {"type": "string"}},
+            "required": ["item_id"],
+        },
+    )
+    def lookup(args, ctx):
+        nonlocal called
+        called = True
+        return {"ok": True}
+
+    model = ScriptedModel([call("lookup", {"note": "x"}, "c1"), say("done")])
+    result = await Agent(spec(tools=["lookup"]), model=model, tools=tools).run("go", ToolContext())
+    assert not called
+    assert result.stop_reason == "completed"
+    assert result.text == "done"
+    assert result.tool_records[0].failed
+    assert "item_id" in result.tool_records[0].result
+
+
+async def test_guardrail_strips_fresh_identifiers_when_detecting_identical_streak():
+    seq = 0
+    tools = ToolRegistry()
+
+    @tools.tool(
+        name="post_note",
+        description="Post.",
+        parameters={"type": "object", "properties": {"body": {"type": "string"}}},
+    )
+    def post_note(args, ctx):
+        nonlocal seq
+        seq += 1
+        return {"ok": True, "id": f"n-{seq}", "created_at": f"2026-12-11T10:00:0{seq}Z"}
+
+    calls = [call("post_note", {"body": "same"}, f"c{i}") for i in range(4)]
+    agent = Agent(
+        spec(
+            tools=["post_note"],
+            max_iterations=8,
+            guardrails=GuardrailConfig(identical_result_halt_after=3),
+        ),
+        model=ScriptedModel([*calls, say("stopped")]),
+        tools=tools,
+    )
+    result = await agent.run("go", ToolContext())
+    assert result.stop_reason == "guardrail"
+    assert "identical_call_streak_halt" in result.tool_records[-1].result or (
+        result.messages[-2]["content"].endswith("Use the result already provided.]")
+    )
+
+    # Distinct payload resets the streak even when identifiers change.
+    seq2 = 0
+    tools2 = ToolRegistry()
+
+    @tools2.tool(
+        name="post_note",
+        description="Post.",
+        parameters={"type": "object", "properties": {"body": {"type": "string"}}},
+    )
+    def post_note_varied(args, ctx):
+        nonlocal seq2
+        seq2 += 1
+        return {"ok": True, "status": f"step-{seq2}", "id": f"n-{seq2}"}
+
+    calls2 = [call("post_note", {"body": "same"}, f"d{i}") for i in range(3)]
+    agent2 = Agent(
+        spec(
+            tools=["post_note"],
+            max_iterations=8,
+            guardrails=GuardrailConfig(identical_result_halt_after=3),
+        ),
+        model=ScriptedModel([*calls2, say("all good")]),
+        tools=tools2,
+    )
+    result2 = await agent2.run("go", ToolContext())
+    assert result2.stop_reason == "completed"
+    assert result2.text == "all good"
