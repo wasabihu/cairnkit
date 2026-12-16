@@ -1,7 +1,7 @@
 # Notice
 
-cairnkit ports the design and several algorithms of **Hermes Agent v0.23.0**
-(<https://github.com/NousResearch/hermes-agent>, commit `2bd378e`).
+cairnkit ports the design and several algorithms of **Hermes Agent v1.0.2**
+(<https://github.com/NousResearch/hermes-agent>, commit `750c82d`; previously `v0.23.0`).
 
 ```
 MIT License
